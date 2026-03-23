@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Smart PDF Form Mail Merge</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.4.1/papaparse.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/FileSaver.js/2.0.5/FileSaver.min.js"></script>
+  
+  <style>
+    :root { --primary: #3b82f6; --primary-hover: #2563eb; --bg: #f8fafc; --text: #1e293b; --border: #cbd5e1; }
+    body { font-family: 'Inter', system-ui, -apple-system, sans-serif; background-color: var(--bg); color: var(--text); padding: 30px; line-height: 1.6; max-width: 650px; margin: 0 auto; }
+    h2 { font-size: 20px; font-weight: 600; margin-bottom: 8px; border-bottom: 2px solid var(--border); padding-bottom: 5px; }
+    p { font-size: 14px; color: #64748b; margin-top: 0; margin-bottom: 15px; }
+    .upload-zone { border: 2px dashed #94a3b8; background: white; padding: 25px; text-align: center; border-radius: 12px; margin-bottom: 25px; transition: all 0.2s ease; }
+    .upload-zone:hover { border-color: var(--primary); background: #f0f9ff; }
+    .btn { background: var(--primary); color: white; padding: 14px 24px; border: none; cursor: pointer; border-radius: 8px; font-size: 16px; font-weight: 600; width: 100%; transition: 0.2s; box-shadow: 0 4px 6px -1px rgb(0 0 0 / 0.1); }
+    .btn:hover:not(:disabled) { background: var(--primary-hover); transform: translateY(-1px); }
+    .btn:disabled { background: #94a3b8; cursor: not-allowed; transform: none; box-shadow: none; }
+    #status { margin-top: 20px; font-weight: 600; padding: 15px; border-radius: 8px; text-align: center; display: none; }
+    .success { background: #dcfce7; color: #15803d; border: 1px solid #bbf7d0; }
+    .error { background: #fee2e2; color: #b91c1c; border: 1px solid #fecaca; }
+    .info { background: #e0f2fe; color: #0369a1; border: 1px solid #bae6fd; }
+    #debugReport { margin-top: 20px; padding: 15px; background: white; border: 1px solid var(--border); border-radius: 8px; font-size: 14px; display: none; }
+    select.manual-map { padding: 4px; border-radius: 4px; border: 1px solid #ccc; font-size: 13px; margin-left: 10px; min-width: 150px; cursor: pointer; }
+  </style>
+</head>
+<body>
+
+  <div style="text-align: center; margin-bottom: 30px;">
+    <h1 style="margin: 0; color: #0f172a;">Smart PDF Form Mail Merge</h1>
+    <p style="font-size: 15px;">Instantly fill PDFs and map unlinked fields!</p>
+  </div>
+
+  <h2>1. Upload Fillable PDF Template</h2>
+  <div class="upload-zone">
+    <input type="file" id="pdfUpload" accept="application/pdf">
+  </div>
+
+  <h2>2. Upload Data (CSV File)</h2>
+  <div class="upload-zone">
+    <input type="file" id="csvUpload" accept=".csv">
+  </div>
+  
+  <div id="status" class="info">Waiting for files...</div>
+  <div id="debugReport"></div>
+
+  <button class="btn" id="generateBtn" disabled>Generate Merged PDFs</button>
+
+  <script>
+    let templateBytes = null;
+    let csvData = null;
+
+    function showStatus(msg, type = "info") {
+      const statusDiv = document.getElementById('status');
+      statusDiv.style.display = "block";
+      statusDiv.className = type;
+      statusDiv.innerHTML = msg; // allow html
+    }
+
+    const normalize = (str) => String(str || "").toLowerCase().replace(/[^a-z0-9]/g, '');
+
+    document.getElementById('pdfUpload').addEventListener('change', async (e) => {
+      const file = e.target.files[0];
+      if (file) { templateBytes = await file.arrayBuffer(); checkReady(); }
+    });
+
+    document.getElementById('csvUpload').addEventListener('change', (e) => {
+      const file = e.target.files[0];
+      if (file) {
+        Papa.parse(file, {
+          header: true, skipEmptyLines: true,
+          complete: function(results) { csvData = results.data; checkReady(); }
+        });
+      }
+    });
+
+    async function checkReady() {
+      if (templateBytes && csvData && csvData.length > 0) {
+        showStatus("✅ Files loaded! Running smart-match check...", "info");
+        
+        try {
+          const pdfDoc = await PDFLib.PDFDocument.load(templateBytes);
+          const fields = pdfDoc.getForm().getFields();
+          const pdfFieldNames = fields.map(f => f.getName());
+          const csvHeaders = Object.keys(csvData[0]);
+          
+          let matchedCount = 0;
+          let debugHtml = `<b style="font-size:16px;">Map Your PDF Fields:</b><br><ul style="margin-top:10px; padding-left:20px; color:#475569; list-style-type: none;">`;
+
+          pdfFieldNames.forEach(pdfField => {
+            const normPdf = normalize(pdfField);
+            const matchedCsvHeader = csvHeaders.find(h => normalize(h) === normPdf);
+            
+            if (matchedCsvHeader) {
+              matchedCount++;
+              debugHtml += `<li style="color: #15803d; margin-bottom: 8px; border-bottom: 1px solid #f1f5f9; padding-bottom: 5px;">✅ PDF <b>[${pdfField}]</b> matched with CSV <b>[${matchedCsvHeader}]</b></li>`;
+            } else {
+               // Create a dropdown so they can pick the exact column for this random PDF field name!
+              let optionsHtml = `<option value="">-- Ignore / Leave Blank --</option>`;
+              csvHeaders.forEach(h => {
+                optionsHtml += `<option value="${h}">${h}</option>`;
+              });
+              
+              debugHtml += `<li style="color: #b91c1c; margin-bottom: 8px; border-bottom: 1px solid #f1f5f9; padding-bottom: 5px;">
+                  ❌ <b>[${pdfField}]</b>: Select exactly which column goes here ➜ 
+                  <select id="map_${pdfField}" class="manual-map" data-pdf-field="${pdfField}">
+                    ${optionsHtml}
+                  </select>
+                </li>`;
+            }
+          });
+          debugHtml += `</ul>`;
+          
+          document.getElementById('debugReport').style.display = "block";
+          document.getElementById('debugReport').innerHTML = debugHtml;
+
+          showStatus("👇 Review the boxes below. Use the dropdown menus to match any <span style='color:red'>❌ red fields</span> to the correct spreadsheet column, then click Generate!");
+          document.getElementById('generateBtn').disabled = false;
+
+        } catch (e) { console.error(e); }
+      }
+    }
+
+    document.getElementById('generateBtn').addEventListener('click', async () => {
+      showStatus("⚙️ Merging data into PDFs... Please wait.", "info");
+      document.getElementById('generateBtn').disabled = true;
+
+      try {
+        const zip = new JSZip();
+
+        // 1. Collect any mapped manual overrides from the UI
+        const manualMappings = {};
+        const dropdowns = document.querySelectorAll('.manual-map');
+        dropdowns.forEach(dd => {
+           if (dd.value !== "") {
+              manualMappings[dd.getAttribute('data-pdf-field')] = dd.value;
+           }
+        });
+
+        for (let i = 0; i < csvData.length; i++) {
+          const rawStudentDict = csvData[i];
+          
+          const smartStudentDict = {};
+          for (let key in rawStudentDict) {
+            smartStudentDict[normalize(key)] = rawStudentDict[key];
+          }
+
+          const pdfDoc = await PDFLib.PDFDocument.load(templateBytes);
+          const form = pdfDoc.getForm();
+          const fields = form.getFields();
+          
+          fields.forEach(field => {
+            const pdfFieldName = field.getName();
+            
+            let textValueToFill = null;
+
+            // Check if user manually picked a column from the dropdown for this field!
+            if (manualMappings[pdfFieldName]) {
+                const chosenCsvColumn = manualMappings[pdfFieldName];
+                textValueToFill = String(rawStudentDict[chosenCsvColumn] || "").trim();
+            } 
+            // Otherwise, hope the smart matcher found an automatic match
+            else {
+                const normPdfName = normalize(pdfFieldName);
+                if (smartStudentDict[normPdfName] !== undefined && smartStudentDict[normPdfName] !== null) {
+                  textValueToFill = String(smartStudentDict[normPdfName]).trim();
+                }
+            }
+
+            // Finally, write to PDF
+            if (textValueToFill !== null && textValueToFill !== "") {
+              try {
+                if (field instanceof PDFLib.PDFTextField) {
+                  field.setText(textValueToFill);
+                } 
+              } catch(e) { console.warn("Failed to set", pdfFieldName); }
+            }
+          });
+
+          form.flatten();
+          const pdfBytes = await pdfDoc.save();
+          
+          let safeFileName = rawStudentDict["Register Number"] || rawStudentDict["Name"] || rawStudentDict["Reg_No"] || `Student_Row_${i+1}`;
+          safeFileName = safeFileName.replace(/[^a-zA-Z0-9_\-\.]/g, '_'); 
+          
+          zip.file(safeFileName + "_Merged.pdf", pdfBytes);
+        }
+
+        showStatus("📦 PDFs merged! Packaging into a ZIP...", "info");
+        
+        zip.generateAsync({type:"blob"}).then(function(content) {
+            saveAs(content, "Merged_PDF_Forms.zip");
+            showStatus("🎉 Successfully completed Mail Merge!", "success");
+            document.getElementById('generateBtn').disabled = false;
+        });
+
+      } catch (err) {
+        showStatus("❌ Error: " + err.message, "error");
+        document.getElementById('generateBtn').disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>

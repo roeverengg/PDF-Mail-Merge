@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <base target="_top">
+  <!-- Load pdf-lib library to inject text into existing PDFs -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"></script>
+  <!-- Load JSZip and FileSaver for batch downloading PDFs as a ZIP -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/FileSaver.js/2.0.5/FileSaver.min.js"></script>
+  
+  <style>
+    body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; padding: 20px; background-color: #f9f9f9; color: #333;}
+    h2 { color: #2c3e50; font-size: 18px; margin-bottom: 5px; }
+    p {font-size: 14px; margin-top: 0; color: #555;}
+    .btn { background: #4CAF50; color: white; padding: 12px 20px; border: none; cursor: pointer; border-radius: 4px; font-size: 16px; margin-top: 20px; width: 100%; box-shadow: 0 4px 6px rgba(0,0,0,0.1); transition: 0.3s;}
+    .btn:hover:not(:disabled) { background: #45a049; }
+    .btn:disabled { background: #ccc; cursor: not-allowed; }
+    .file-drop { border: 2px dashed #b0bec5; background: white; padding: 30px; text-align: center; margin-bottom: 20px; border-radius: 8px; transition: 0.3s;}
+    .file-drop:hover { border-color: #2196F3; }
+    #status { margin-top: 15px; font-weight: bold; color: #1976D2; text-align: center; }
+  </style>
+</head>
+<body>
+  <h2>Step 1: Upload Your Blank PDF Template</h2>
+  <p>Select the Report Card PDF from your computer.</p>
+  <div class="file-drop">
+    <input type="file" id="pdfUpload" accept="application/pdf">
+  </div>
+  
+  <div id="status">Waiting for PDF template...</div>
+
+  <button class="btn" id="generateBtn" disabled>Step 2: Generate & Download All PDFs</button>
+
+  <script>
+    let templateBytes = null;
+
+    // Handle File Upload
+    document.getElementById('pdfUpload').addEventListener('change', async (e) => {
+      const file = e.target.files[0];
+      if (file) {
+        templateBytes = await file.arrayBuffer();
+        document.getElementById('status').innerText = "✅ Template loaded! Ready to pull Sheet Data.";
+        document.getElementById('generateBtn').disabled = false;
+      }
+    });
+
+    // Handle the Generate Button Click
+    document.getElementById('generateBtn').addEventListener('click', async () => {
+      document.getElementById('status').innerText = "⏳ Fetching Google Sheet data... Please wait.";
+      document.getElementById('generateBtn').disabled = true;
+
+      // Call Google Apps Script 'getSheetData' function to get row data
+      google.script.run
+        .withSuccessHandler(generatePdfs)
+        .withFailureHandler(err => {
+          document.getElementById('status').innerText = "❌ Error: " + err;
+          document.getElementById('generateBtn').disabled = false;
+        })
+        .getSheetData();
+    });
+
+    // The core function runs in the browser - safe from Google's execution time limits
+    async function generatePdfs(sheetData) {
+      if (!sheetData || sheetData.length < 2) {
+        document.getElementById('status').innerText = "⚠️ Not enough data in sheet (need headers and at least 1 row).";
+        document.getElementById('generateBtn').disabled = false;
+        return;
+      }
+      
+      document.getElementById('status').innerText = "⚙️ Generating PDFs... This may take a moment.";
+      
+      const headers = sheetData[0];
+      const rows = sheetData.slice(1);
+      
+      const zip = new JSZip();
+
+      // =========================================================================
+      // 🛠️ MAPPING CONFIGURATION: WHERE TO PLACE TEXT ON YOUR PDF.
+      // - 'column': Must EXACTLY match your header text in the Google Sheet (e.g. "Name")
+      // - 'x': Distance from the LEFT edge (increase to move right)
+      // - 'y': Distance from the BOTTOM edge (increase to move up)
+      // Note: You will need to tweak X and Y positions until they align perfectly on your PDF!
+      // =========================================================================
+      const mappings = [
+        // --- Top Header Info ---
+        { column: "Name",            x: 120, y: 720, size: 10 },
+        { column: "Register Number", x: 450, y: 720, size: 10 },
+        { column: "Year/Sem",        x: 300, y: 720, size: 10 },
+        
+        // --- Course 1 (Row 1) ---
+        { column: "C1",    x: 350, y: 680, size: 10 }, // Example: CIA1
+        { column: "C1-ma", x: 450, y: 680, size: 10 }, // Example: CIA2 or ME
+        
+        // --- Course 2 (Row 2) ---
+        { column: "C2",    x: 350, y: 660, size: 10 },
+        { column: "C2-Ma", x: 450, y: 660, size: 10 },
+        
+        // --- Course 3 (Row 3) ---
+        { column: "C3",    x: 350, y: 640, size: 10 },
+        { column: "C3-Ma", x: 450, y: 640, size: 10 },
+        
+        // --- Course 4 (Row 4) ---
+        { column: "C4",    x: 350, y: 620, size: 10 },
+        { column: "C4-Ma", x: 450, y: 620, size: 10 },
+        
+        // --- Course 5 (Row 5) ---
+        { column: "C5",    x: 350, y: 600, size: 10 },
+        { column: "C5-Ma", x: 450, y: 600, size: 10 },
+
+        // --- Course 6 (Row 6) ---
+        { column: "C6",    x: 350, y: 580, size: 10 },
+        { column: "C6-ma", x: 450, y: 580, size: 10 },
+
+        // --- Attendance & Additional Details (Adjust as needed) ---
+        { column: "Attend", x: 150, y: 500, size: 10 },
+        { column: "PC-1",   x: 200, y: 450, size: 10 }, 
+        { column: "PCM-1",  x: 250, y: 450, size: 10 }, 
+      ];
+
+      for (let i = 0; i < rows.length; i++) {
+        const rowData = rows[i];
+        
+        // Map sheet data for this student into an easy dictionary lookup
+        const student = {};
+        for(let j = 0; j < headers.length; j++){
+           let colHeader = String(headers[j]).trim();
+           student[colHeader] = String(rowData[j] || "").trim();
+        }
+
+        // Load the fresh blank PDF template
+        const pdfDoc = await PDFLib.PDFDocument.load(templateBytes);
+        const pages = pdfDoc.getPages();
+        const firstPage = pages[0]; 
+        
+        // Stamp each mapped value onto the page using pdf-lib
+        for(let map of mappings) {
+          const textValue = student[map.column];
+          if (textValue && textValue !== "") {
+            firstPage.drawText(textValue, {
+              x: map.x,
+              y: map.y, 
+              size: map.size,
+              color: PDFLib.rgb(0, 0, 0)
+            });
+          }
+        }
+
+        // Save customized template to memory
+        const pdfBytes = await pdfDoc.save();
+        
+        // Name the file based on the student's Register Number or row index
+        let safeName = student["Reg. No"];
+        if(!safeName || safeName === "") safeName = "Student_Row_" + (i+1);
+        
+        // Add PDF to our ZIP archive
+        zip.file(safeName + "_Report_Card.pdf", pdfBytes);
+      }
+
+      document.getElementById('status').innerText = "📦 PDFs constructed! Zipping and downloading...";
+      
+      // Prompt user to save the complete bulk ZIP file!
+      zip.generateAsync({type:"blob"}).then(function(content) {
+          saveAs(content, "Student_Report_Cards.zip");
+          document.getElementById('status').innerText = "🎉 Success! Download complete.";
+          document.getElementById('generateBtn').disabled = false;
+      });
+    }
+  </script>
+</body>
+</html>
